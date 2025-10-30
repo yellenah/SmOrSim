@@ -1,0 +1,12 @@
+LD R1, 6(R0)
+LD R2, 7(R0)
+LD R3, 1(R0)
+SUB R2, R3, R4
+
+BNEQ R1, R2, L1
+
+ADD R1, R2, R3
+
+L1: SUB R4, R3, R4
+
+HALT
