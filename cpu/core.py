@@ -1,8 +1,14 @@
 import copy
+import logging
+
 from cpu.memory import InstructionMemory, DataMemory
 from cpu.registers import RegisterFile
 from cpu.alu import ALU
 from cpu.control_unit import ControlUnit
+
+logger = logging.getLogger(__name__)
+
+MAX_STATE_STACK = 500
 
 
 class CPU:
@@ -14,9 +20,7 @@ class CPU:
         self.cu = ControlUnit(self.imem, self.dmem, self.registers, self.alu)
         self.cycles = 0
         self.state_stack = []
-        self.max_stack = 500
         self.last_program_path = None
-
 
     def save_state(self):
         """Full snapshot of CPU + control state for backward stepping."""
@@ -24,7 +28,7 @@ class CPU:
             "PC": self.cu.PC,
             "IR": self.cu.IR,
             "phase": self.cu.phase,
-            "next_phase": getattr(self.cu, "next_phase", "FETCH"),
+            "next_phase": self.cu.next_phase,
             "cycle": self.cu.cycle,
             "running": self.cu.running,
             "regs": copy.deepcopy(self.registers.regs),
@@ -49,7 +53,7 @@ class CPU:
 
     def _push_state(self, state):
         self.state_stack.append(state)
-        if len(self.state_stack) > self.max_stack:
+        if len(self.state_stack) > MAX_STATE_STACK:
             self.state_stack.pop(0)
 
     def clock_forward(self):
@@ -102,9 +106,9 @@ class CPU:
         if mem_path:
             try:
                 self.load_program(mem_path)
-                print(f"Reloaded program: {mem_path}")
-            except Exception as e:
-                print(f"Could not reload program: {e}")
+                logger.info("Reloaded program: %s", mem_path)
+            except OSError as e:
+                logger.warning("Could not reload program: %s", e)
 
     def load_program(self, path):
         """Load program into instruction memory."""
@@ -116,3 +120,7 @@ class CPU:
         self.cu.running = True
         self.cycles = 0
         self.state_stack.clear()
+
+    def get_overlay_values(self):
+        """Display-ready datapath values for the schematic overlay."""
+        return self.cu.get_overlay_values()

@@ -1,27 +1,30 @@
+from typing import Any, Dict, Optional
+
 from cpu.alu import ALU
-from cpu.memory import InstructionMemory, DataMemory
+from cpu.memory import DataMemory, InstructionMemory
 from cpu.registers import RegisterFile
-
-ISA_BY_OPCODE = {
-    0x0: "ADD",  0x1: "SUB",  0x2: "AND",  0x3: "OR",
-    0x4: "XOR",  0x5: "SLL", 0x6: "LD",   0x7: "ST",
-    0x8: "BEQ",  0x9: "BNEQ", 0xA: "BLT",  0xB: "BEGT",
-    0xC: "J",    0xD: "MOV",  0xE: "NOT",  0xF: "HALT",
-}
-
-
-def sign_extend_6(value: int) -> int:
-    value &= 0x3F
-    return value - 0x40 if (value & 0x20) else value
+from cpu.signals import blank_signals
+from isa import (
+    ALU_R_OPS,
+    BR_OPS,
+    BRANCH_OPS,
+    ISA_BY_OPCODE,
+    WORD_MASK,
+    WRITE_ALU_OPS,
+    sign_extend_6,
+)
 
 
 class ControlUnit:
-    """
-    3-phase controller (FETCH → EXEC → WRITE)
-    with separate instruction and data memory.
-    """
+    """3-phase controller (FETCH → EXEC → WRITE) with separate instruction and data memory."""
 
-    def __init__(self, imem: InstructionMemory, dmem: DataMemory, registers: RegisterFile, alu: ALU):
+    def __init__(
+        self,
+        imem: InstructionMemory,
+        dmem: DataMemory,
+        registers: RegisterFile,
+        alu: ALU,
+    ):
         self.imem = imem
         self.dmem = dmem
         self.regs = registers
@@ -31,61 +34,21 @@ class ControlUnit:
         self.running = True
         self.cycle = 0
 
-        self.phase = None
+        self.phase: Optional[str] = None
         self.next_phase = "FETCH"
 
-        self.opcode = None
-        self.rs = self.rt = self.rd = None
-        self.imm6 = self.addr12 = None
+        self.opcode: Optional[int] = None
+        self.rs: Optional[int] = None
+        self.rt: Optional[int] = None
+        self.rd: Optional[int] = None
+        self.imm6: Optional[int] = None
+        self.addr12: Optional[int] = None
 
         self.A = 0
-        self.signals = self._new_blank_signals()
+        self.signals: Dict[str, Any] = self._new_blank_signals()
 
-
-    def _new_blank_signals(self):
-        s = {
-            "cycle": self.cycle, "phase": self.phase, "PC_before": self.PC, "PC_after": self.PC, "IR": self.IR,
-            "opcode": None, "decoder_signal": None, "active_units": [], "reads": [], "write": None, "mem_access": None,
-            "alu": None, "visual_active": [], "DC2_in": None, "DC2_ena": None, "IR_code": None, "IR_rs1": None,
-            "IR_rs2": None, "IR_rd": None, "IR_imm": None, "opcode_decoder_active": False, "reg_decoder_active": False,
-            "MP1_rs1": None, "MP1_rs2": None, "ALU_op": None, "ALU_out": None, "A_ld": None, "DC1_dst": None,
-            "DC1_ir": None, "T_ALUout": None, "T_MEMout": None, "ST": None, "LD": None, "bus": None, "DATAMEM_out": None,
-            "REGS_out": None, "MP0_mx1": None, "MP0_out": None, "BRANCH_ADD": None,
-        }
-
-        s.update({
-            "rdINS": False, "ldIR": False,
-            "incPC": False, "ldPC": False,
-            "rdMEM": False, "wrMEM": False,
-            "EXTen": False, "ADDen": False,
-            "mx1": None, "mx2": None,
-            "ALUop": None, "halt": False,
-        })
-
-        s.update({
-            "PC_val": 0,
-            "IR_val": 0,
-            "ALU_A_val": 0,
-            "ALU_B_val": 0,
-            "BUS_ALUout_val": 0,
-            "BUS_MEMout_val": 0,
-            "MEM_val": 0,
-            "DataMemA_val": 0,
-            "DataMemDI_val": 0,
-        })
-
-        for i in range(8):
-            s[f"ldR{i}"] = False
-
-        for key in "ADD SUB AND OR XOR SLL LD ST BEQ BNEQ BLT BEGT J MOV NOT HALT".split():
-            s[f"DEC_{key}"] = False
-
-        for mx in ("MX_A_RS1", "MX_B_RS2", "MX_B_IMM"):
-            s[mx] = False
-
-        s["MXB_IMM_IN"] = False
-        return s
-
+    def _new_blank_signals(self) -> Dict[str, Any]:
+        return blank_signals(self.cycle, self.phase, self.PC, self.IR)
 
     @staticmethod
     def decode(instr: int):
@@ -97,21 +60,84 @@ class ControlUnit:
         addr12 = instr & 0x0FFF
         return opcode, rs, rt, rd, imm6, addr12
 
-    def _set_decoder(self, mnem: str):
+    def _set_decoder(self, mnem: str) -> None:
         key = f"DEC_{mnem}"
         if key in self.signals:
             self.signals[key] = True
         self.signals["decoder_signal"] = key
         self.signals["opcode"] = mnem
 
-    def _vis(self, *names):
+    def _vis(self, *names: str) -> None:
         for n in names:
             if n not in self.signals["visual_active"]:
                 self.signals["visual_active"].append(n)
 
-    # ----------------------------------------------------------------------
+    def _read_reg(self, idx: int) -> int:
+        val = self.regs.read(idx)
+        self.signals["reads"].append(f"R{idx}")
+        return val
 
-    def clock(self):
+    def _write_reg(self, idx: int, val: int) -> None:
+        self.regs.write(idx, val)
+        self.signals["write"] = f"R{idx}"
+        self.signals[f"ldR{idx}"] = True
+        self._vis(f"WRITE_R{idx}")
+
+    def _mnemonic(self) -> str:
+        return ISA_BY_OPCODE.get(self.opcode, "???")
+
+    def _apply_exec_common_signals(self) -> None:
+        self.signals.update({
+            "PC_val": self.PC,
+            "IR_val": self.IR,
+            "ALU_A_val": self.regs.read(self.rs) if self.rs is not None else 0,
+            "ALU_B_val": self.regs.read(self.rt) if self.rt is not None else 0,
+            "BUS_ALUout_val": self.A,
+            "MEM_val": 0,
+            "ALU_aktivno": True,
+            "REGS_out": True,
+            "IR_code": self.opcode,
+            "DC2_in": True,
+            "DC2_ena": True,
+            "DC1_ir": True,
+            "A_out": True,
+            "MP0_out": True,
+            "rdINS": True,
+            "BRANCH_ADD": True,
+            "ST": True,
+            "MX_A_bus": True,
+            "MX_B_bus": True,
+        })
+
+    def _apply_write_common_signals(self, mnem: str) -> None:
+        self.signals.update({
+            "A_ld": False,
+            "incPC": mnem not in BRANCH_OPS,
+            "DC1_dst": mnem not in ("J", "BEQ", "BNEQ"),
+            "DC1_ir": True,
+            "REGS_out": True,
+            "IR_code": self.opcode,
+            "DC2_in": True,
+            "DC2_ena": True,
+            "A_out": True,
+            "rdINS": True,
+            "MP0_out": True,
+            "BRANCH_ADD": True,
+            "ST": True,
+            "MX_A_bus": True,
+            "MX_B_bus": True,
+            "ALU_aktivno": True,
+            "PC_val": self.PC,
+            "IR_val": self.IR,
+            "ALU_A_val": self.regs.read(self.rs) if self.rs is not None else 0,
+            "ALU_B_val": self.regs.read(self.rt) if self.rt is not None else 0,
+            "BUS_ALUout_val": self.A,
+            "DataMemA_val": getattr(self, "last_mem_addr", 0),
+            "DataMemDI_val": getattr(self, "last_mem_data", 0),
+            "MEM_val": self.dmem.data[self.PC % self.dmem.size],
+        })
+
+    def clock(self) -> Dict[str, Any]:
         if not self.running:
             return self.signals
 
@@ -134,10 +160,47 @@ class ControlUnit:
             self.next_phase = "FETCH"
 
         self.signals["PC_after"] = self.PC
+        if self.signals.get("ALU_aktivno"):
+            self.signals["ALU_Z"] = self.A == 0
         return self.signals
 
+    def get_overlay_values(self) -> Dict[str, int]:
+        """Return hex overlay values for the schematic GUI."""
+        sig = self.signals
+        if sig.get("T_ALUout"):
+            bus = self.A
+        elif sig.get("T_MEMout"):
+            bus = sig.get("BUS_MEMout_val", 0)
+        else:
+            bus = 0
 
-    def _phase_fetch(self):
+        if sig.get("MX_B_RS2") and self.rt is not None:
+            mem_a = (self.regs.peek(self.rt) + (self.imm6 or 0)) & WORD_MASK
+        else:
+            mem_a = (self.regs.peek(0) + (self.imm6 or 0)) & WORD_MASK
+
+        if sig.get("MX_A_RS1") and self.rs is not None:
+            mem_di = self.regs.peek(self.rs)
+        else:
+            mem_di = self.regs.peek(0)
+
+        alu_a = self.regs.peek(self.rs) if sig.get("MX_A_RS1") and self.rs is not None else self.regs.peek(0)
+        alu_b = self.regs.peek(self.rt) if sig.get("MX_B_RS2") and self.rt is not None else self.regs.peek(0)
+
+        return {
+            "PC": self.PC,
+            "IR": self.IR,
+            "ADD1out": (self.PC + (self.imm6 or 0)) & WORD_MASK,
+            "A": self.A,
+            "ALU_A": alu_a,
+            "ALU_B": alu_b,
+            "DataMemA": mem_a,
+            "DataMemDI": mem_di,
+            "BUS_ALUout": bus,
+            "BUS_MEMout": bus,
+        }
+
+    def _phase_fetch(self) -> None:
         self.signals["active_units"] = ["ldIR"]
         self.signals.update({
             "rdINS": True,
@@ -154,14 +217,13 @@ class ControlUnit:
             "MX_A_bus": True,
             "MX_B_bus": True,
             "ALU_aktivno": True,
+            "PC_val": self.PC,
+            "IR_val": self.IR,
+            "ALU_A_val": 0,
+            "ALU_B_val": 0,
+            "BUS_ALUout_val": 0,
+            "MEM_val": 0,
         })
-
-        self.signals["PC_val"] = self.PC
-        self.signals["IR_val"] = self.IR
-        self.signals["ALU_A_val"] = 0
-        self.signals["ALU_B_val"] = 0
-        self.signals["BUS_ALUout_val"] = 0
-        self.signals["MEM_val"] = 0
 
         instr = self.imem.read(self.PC)
         self.IR = instr
@@ -176,265 +238,179 @@ class ControlUnit:
             "opcode_decoder_active": True,
         })
 
-        mnem = ISA_BY_OPCODE.get(self.opcode, "???")
+        mnem = self._mnemonic()
         if mnem != "???":
             self._set_decoder(mnem)
             self._vis(f"DEC_{mnem}")
 
-
-    def _phase_exec(self):
+    def _phase_exec(self) -> None:
         self.signals["active_units"] = []
-        mnem = ISA_BY_OPCODE.get(self.opcode, "???")
-
-        self.signals.update({
-            "PC_val": self.PC,
-            "IR_val": self.IR,
-            "ALU_A_val": self.regs.read(self.rs) if self.rs is not None else 0,
-            "ALU_B_val": self.regs.read(self.rt) if self.rt is not None else 0,
-            "BUS_ALUout_val": self.A,
-            "MEM_val": 0,
-            "ALU_aktivno": True,
-        })
-
-        def r(i):
-            val = self.regs.read(i)
-            self.signals["reads"].append(f"R{i}")
-            return val
-
-        self.signals.update({
-            "alu": None,
-            "mem_access": None,
-            "REGS_out": True,
-            "IR_code": self.opcode,
-            "DC2_in": True,
-            "DC2_ena": True,
-            "DC1_ir": True,
-            "A_out": True,
-            "MP0_out": True,
-            "rdINS": True,
-            "BRANCH_ADD": True,
-            "ST": True,
-            "MX_A_bus": True,
-            "MX_B_bus": True,
-        })
+        mnem = self._mnemonic()
+        self._apply_exec_common_signals()
 
         if mnem != "???":
             self._set_decoder(mnem)
             self._vis(f"DEC_{mnem}")
 
-        if mnem in ("ADD", "SUB", "AND", "OR", "XOR", "SLL"):
-            self.signals["active_units"] = ["rs1", "rs2", "ldA"]
-            a, b = r(self.rs), r(self.rt)
-            self.A = self.alu.execute(mnem, a, b)
-            print(self.A)
-            self.signals.update({
-                "MX_A_RS1": True,
-                "MX_A_bus": True,
-                "MX_B_RS2": True,
-                "MX_B_bus": True,
-                "ALUop": mnem,
-                "ALU_op": True,
-                "A_ld": True
-            })
-            self._vis("MX_A_RS1", "MX_B_RS2", "ALU_PATH")
+        handler = {
+            **{m: self._exec_alu_r for m in ALU_R_OPS if m not in ("MOV", "NOT")},
+            "MOV": self._exec_mov,
+            "NOT": self._exec_not,
+            "HALT": self._exec_halt,
+        }.get(mnem)
 
-        elif mnem == "LD": return
+        if handler:
+            handler(mnem)
 
-        elif mnem == "ST": return
-
-        elif mnem == "MOV":
-            self.signals["active_units"] = ["rs1", "ldA"]
-            a = r(self.rs)
-            self.A = a
-            self.signals.update({
-                "MX_A_RS1": True,
-                "MX_A_bus": True,
-                "ALUop": "MOV",
-                "ALU_op": True,
-                "A_ld": True
-            })
-            self._set_decoder("MOV")
-            self._vis("DEC_MOV", "MX_A_RS1", "ALU_PATH")
-
-        elif mnem == "NOT":
-            self.signals["active_units"] = ["rs1", "ldA"]
-            a = r(self.rs)
-            self.A = self.alu.execute("NOT", a, 0)
-            self.signals.update({
-                "MX_A_RS1": True,
-                "MX_A_bus": True,
-                "ALUop": "NOT",
-                "ALU_op": True,
-                "A_ld": True
-            })
-            self._set_decoder("NOT")
-            self._vis("DEC_NOT", "MX_A_RS1", "ALU_PATH")
-
-        elif mnem == "HALT":
-            print("HALT")
-            self.running = False
-            self.signals["halt"] = True
-            self.signals["decoder_signal"] = None
-
-
-
-    def _phase_write(self):
-        mnem = ISA_BY_OPCODE.get(self.opcode, "???")
-
-        self.PC = (self.PC + 1) & 0xFFFF if mnem not in ("J", "BEQ", "BNEQ", "BLT", "BEGT") else self.PC
-
+    def _exec_alu_r(self, mnem: str) -> None:
+        self.signals["active_units"] = ["rs1", "rs2", "ldA"]
+        a, b = self._read_reg(self.rs), self._read_reg(self.rt)
+        self.A = self.alu.execute(mnem, a, b)
         self.signals.update({
-            "A_ld": False,
-            "incPC": mnem not in ("J", "BEQ", "BNEQ", "BLT", "BEGT"),
-            "DC1_dst": mnem not in ("J", "BEQ", "BNEQ"),
-            "DC1_ir": True,
-            "REGS_out": True,
-            "IR_code": self.opcode,
-            "DC2_in": True,
-            "DC2_ena": True,
-            "A_out": True,
-            "rdINS": True,
-            "MP0_out": True,
-            "BRANCH_ADD": True,
-            "ST": True,
+            "MX_A_RS1": True,
             "MX_A_bus": True,
+            "MX_B_RS2": True,
             "MX_B_bus": True,
-            "ALU_aktivno": True,
-            "PC_val": self.PC,
-            "IR_val": self.IR,
-            "ALU_A_val": self.regs.read(self.rs) if self.rs is not None else 0,
-            "ALU_B_val": self.regs.read(self.rt) if self.rt is not None else 0,
-            "BUS_ALUout_val": self.A,
+            "ALUop": mnem,
+            "ALU_op": True,
+            "A_ld": True,
         })
+        self._vis("MX_A_RS1", "MX_B_RS2", "ALU_PATH")
 
-        if hasattr(self, "last_mem_addr"):
-            self.signals["DataMemA_val"] = self.last_mem_addr
-        else:
-            self.signals["DataMemA_val"] = 0
+    def _exec_mov(self, _mnem: str) -> None:
+        self.signals["active_units"] = ["rs1", "ldA"]
+        self.A = self._read_reg(self.rs)
+        self.signals.update({
+            "MX_A_RS1": True,
+            "MX_A_bus": True,
+            "ALUop": "MOV",
+            "ALU_op": True,
+            "A_ld": True,
+        })
+        self._set_decoder("MOV")
+        self._vis("DEC_MOV", "MX_A_RS1", "ALU_PATH")
 
-        if hasattr(self, "last_mem_data"):
-            self.signals["DataMemDI_val"] = self.last_mem_data
-        else:
-            self.signals["DataMemDI_val"] = 0
+    def _exec_not(self, _mnem: str) -> None:
+        self.signals["active_units"] = ["rs1", "ldA"]
+        a = self._read_reg(self.rs)
+        self.A = self.alu.execute("NOT", a, 0)
+        self.signals.update({
+            "MX_A_RS1": True,
+            "MX_A_bus": True,
+            "ALUop": "NOT",
+            "ALU_op": True,
+            "A_ld": True,
+        })
+        self._set_decoder("NOT")
+        self._vis("DEC_NOT", "MX_A_RS1", "ALU_PATH")
 
-        try:
-            self.signals["MEM_val"] = self.dmem.data[self.PC]
-        except Exception:
-            self.signals["MEM_val"] = 0
+    def _exec_halt(self, _mnem: str = "") -> None:
+        self.running = False
+        self.signals["halt"] = True
+        self.signals["decoder_signal"] = None
+
+    def _phase_write(self) -> None:
+        mnem = self._mnemonic()
+
+        if mnem not in BRANCH_OPS:
+            self.PC = (self.PC + 1) & WORD_MASK
+
+        self._apply_write_common_signals(mnem)
 
         if mnem != "???":
             self._set_decoder(mnem)
             self._vis(f"DEC_{mnem}")
 
-        def r(i):
-            val = self.regs.read(i)
-            self.signals["reads"].append(f"R{i}")
-            return val
+        handler = {
+            **{m: self._write_alu_result for m in WRITE_ALU_OPS},
+            "ST": self._write_st,
+            "LD": self._write_ld,
+            "J": self._write_j,
+            **{m: self._write_branch for m in BR_OPS},
+        }.get(mnem)
 
-        def w(i, val):
-            self.regs.write(i, val)
-            self.signals["write"] = f"R{i}"
-            self.signals[f"ldR{i}"] = True
-            self._vis(f"WRITE_R{i}")
+        if handler:
+            handler(mnem)
 
-        if mnem in ("ADD", "SUB", "AND", "OR", "XOR", "SLL", "MOV", "NOT"):
-            self.signals["active_units"] = ["ALUout", "dst", f"ldR{self.rd}"]
-            self.signals.update({
-                "ALU_out": True,
-                "bus": True,
-                "T_ALUout": True,
-            })
+    def _write_alu_result(self, _mnem: str) -> None:
+        self.signals["active_units"] = ["ALUout", "dst", f"ldR{self.rd}"]
+        self.signals.update({"ALU_out": True, "bus": True, "T_ALUout": True})
+        self._write_reg(self.rd, self.A)
 
-            w(self.rd, self.A)
+    def _write_st(self, _mnem: str) -> None:
+        self.signals["active_units"] = ["rs1", "rs2", "inc"]
+        self.signals["DC1_dst"] = False
+        base = self._read_reg(self.rd)
+        addr = (base + (self.imm6 or 0)) & WORD_MASK
+        val = self._read_reg(self.rs)
+        self.dmem.write(addr, val)
+        self.signals.update({
+            "MX_A_RS1": True,
+            "MX_B_IMM": True,
+            "MX_A_bus": True,
+            "ALU_op": True,
+            "MXB_IMM_IN": True,
+            "wrMEM": True,
+            "ST": True,
+            "MX_B_RS2": True,
+            "MX_B_bus": True,
+        })
+        self._vis("MX_A_RS1", "MX_B_RS2")
+        self.signals["mem_access"] = ("W", addr, val)
 
-        if mnem == "ST":
-            self.signals["active_units"] = ["rs1", "rs2", "inc"]
-            self.signals["DC1_dst"] = False
-            base = r(self.rd)
-            addr = (base + self.imm6) & 0xFFFF
-            val = r(self.rs)
-            self.dmem.write(addr, val)
-            self.signals.update({
-                "MX_A_RS1": True, "MX_B_IMM": True,
-                "MX_A_bus": True,
-                "ALU_op": True,
-                "MXB_IMM_IN": True,
-                "wrMEM": True, "ST": True,
-            })
+    def _write_ld(self, _mnem: str) -> None:
+        self.signals["active_units"] = ["rs1", f"R{self.rt}", "dst", "MEMout", "inc"]
+        base = self.regs.read(self.rs)
+        addr = (base + (self.imm6 or 0)) & WORD_MASK
+        val = self.dmem.read(addr)
+        self.regs.write(self.rt, val)
+        self.signals["incPC"] = True
+        self.signals["rdMEM"] = True
+        self.signals["mem_access"] = ("READ", addr, val)
+        self.signals["write"] = (f"R{self.rt}", val)
+        self.signals.update({
+            "MX_A_RS1": True,
+            "MX_A_bus": True,
+            "MX_B_IMM": True,
+            "EXTen": True,
+            "ALU_op": True,
+            "LD": True,
+            "T_MEMout": True,
+            "DATAMEM_out": True,
+            "bus": True,
+            "BUS_MEMout_val": val,
+        })
+        self._set_decoder("LD")
+        self._vis("LD", "MX_A_RS1", "MX_B_IMM", "T_MEMout", f"ldR{self.rt}")
 
-            self.PC = (self.PC + 1) & 0xFFFF
+    def _write_j(self, _mnem: str) -> None:
+        self.signals["active_units"] = ["mx1", "ld"]
+        self.PC = (self.addr12 or 0) & WORD_MASK
+        self.signals.update({"ldPC": True, "mx1": "jump", "MP0_mx1": True})
+        self._set_decoder("J")
+        self._vis("DEC_J")
 
-            self.signals.update({
-                "MX_A_RS1": True,
-                "MX_A_bus": True,
-                "MX_B_RS2": True,
-                "MX_B_bus": True,
-                "ALU_op": True,
-            })
-            self._vis("MX_A_RS1", "MX_B_RS2")
-
-            self.signals["mem_access"] = ("W", addr, val)
-
-
-        elif mnem == "LD":
-            # R[rs] + sign_extend(imm6)
-            self.signals["active_units"] = ["rs1", f"R{self.rt}", "dst", "MEMout", "inc"]
-            base = self.regs.read(self.rs)
-            off = sign_extend_6(self.imm6)
-            addr = (base + off) & 0xFFFF
-            val = self.dmem.read(addr)
-            print(self.rt)
-            self.regs.write(self.rt, val)
-            self.signals["incPC"] = True
-            self.signals["rdMEM"] = True
-            self.signals["mem_access"] = ("READ", addr, val)
-            self.signals["write"] = (f"R{self.rt}", val)
-
-            self.signals.update({
-                "MX_A_RS1": True,
-                "MX_A_bus": True,
-                "MX_B_IMM": True,
-                "EXTen": True,
-                "ALU_op": True,
-                "LD": True,
-                "T_MEMout": True,
-                "DATAMEM_out": True,
-                "bus": True,
-                "BUS_MEMout_val": val,
-            })
-            self._set_decoder("LD")
-            self._vis("LD", "MX_A_RS1", "MX_B_IMM", "T_MEMout", f"ldR{self.rt}")
-            return
-
-        elif mnem == "J":
-            self.signals["active_units"] = ["mx1", "ld"]
-            self.PC = self.addr12 & 0xFFFF
-            self.signals.update({"ldPC": True, "mx1": "jump"})
-            self.signals.update({"MP0_mx1": True})
-            self._set_decoder("J")
-            self._vis("DEC_J")
-
-        elif mnem in ("BEQ", "BNEQ", "BLT", "BEGT"):
-            self.signals["active_units"] = ["rs1", "rs2", "ldA", "ld"]
-            a, b = r(self.rs), r(self.rt)
-            take = (
-                (mnem == "BEQ" and a == b)
-                or (mnem == "BNEQ" and a != b)
-                or (mnem == "BLT" and a < b)
-                or (mnem == "BEGT" and a >= b)
-            )
-            if take:
-                self.PC = (self.PC + self.imm6 + 1) & 0xFFFF
-                self.signals["ldPC"] = True
-            else:
-                self.PC = (self.PC + 1) & 0xFFFF
-            self.signals["ALUop"] = "CMP"
-            self._vis(f"DEC_{mnem}", "ALU_PATH")
-            self.signals.update({
-                "MX_A_RS1": True,
-                "MX_A_bus": True,
-                "MX_B_RS2": True,
-                "MX_B_bus": True,
-                "ALU_op": True,
-                "A_ld": True
-            })
+    def _write_branch(self, mnem: str) -> None:
+        self.signals["active_units"] = ["rs1", "rs2", "ldA", "ld"]
+        a, b = self._read_reg(self.rs), self._read_reg(self.rt)
+        take = (
+            (mnem == "BEQ" and a == b)
+            or (mnem == "BNEQ" and a != b)
+            or (mnem == "BLT" and a < b)
+            or (mnem == "BEGT" and a >= b)
+        )
+        if take:
+            self.PC = (self.PC + (self.imm6 or 0) + 1) & WORD_MASK
+            self.signals["ldPC"] = True
+        else:
+            self.PC = (self.PC + 1) & WORD_MASK
+        self.signals["ALUop"] = "CMP"
+        self._vis(f"DEC_{mnem}", "ALU_PATH")
+        self.signals.update({
+            "MX_A_RS1": True,
+            "MX_A_bus": True,
+            "MX_B_RS2": True,
+            "MX_B_bus": True,
+            "ALU_op": True,
+            "A_ld": True,
+        })

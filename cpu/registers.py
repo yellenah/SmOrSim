@@ -15,6 +15,11 @@ class RegisterFile:
         self.last_read_idxs.append(idx)
         return self.regs[idx] & 0xFFFF
 
+    def peek(self, idx: int) -> int:
+        """Read without updating GUI trace."""
+        self._check_idx(idx)
+        return self.regs[idx] & 0xFFFF
+
     def write(self, idx: int, value: int):
         self._check_idx(idx)
         if self.lock_r0 and idx == 0:

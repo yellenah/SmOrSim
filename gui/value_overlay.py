@@ -3,6 +3,9 @@ from PyQt5.QtGui import QPainter, QColor, QFont
 from PyQt5.QtWidgets import QWidget
 
 
+from gui.schematic_config import CENTERED_VALUE_LABELS
+
+
 class ValueOverlay(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -21,4 +24,8 @@ class ValueOverlay(QWidget):
         painter.setFont(QFont("Courier New", 12, QFont.Bold))
         # bright green text
         for name, (x, y, text) in self.values.items():
-            painter.drawText(x, y, text)
+            if name in CENTERED_VALUE_LABELS:
+                text_width = painter.fontMetrics().horizontalAdvance(text)
+                painter.drawText(x - text_width // 2, y, text)
+            else:
+                painter.drawText(x, y, text)
