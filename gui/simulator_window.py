@@ -9,6 +9,7 @@ from gui.asm_editor import AsmEditorDialog
 from gui.signal_visualizer import SignalVisualizer
 from cpu.core import CPU
 from gui.value_overlay import ValueOverlay
+from gui.llm_panel import LLMPanel
 from gui.schematic_config import (
     MEMORY_TABLE_ROWS,
     RUN_TIMER_MS,
@@ -57,6 +58,7 @@ class CPUSimulatorGUI(QMainWindow):
         self.step_btn = QPushButton("Instr++")
         self.run_btn = QPushButton("Run")
         self.reset_btn = QPushButton("Reset")
+        self.ai_btn = QPushButton("AI Assistant")
 
         btn_layout.addWidget(self.load_btn)
         btn_layout.addWidget(self.load_data_btn)
@@ -66,6 +68,7 @@ class CPUSimulatorGUI(QMainWindow):
         btn_layout.addWidget(self.step_btn)
         btn_layout.addWidget(self.run_btn)
         btn_layout.addWidget(self.reset_btn)
+        btn_layout.addWidget(self.ai_btn)
 
         left_layout.addLayout(btn_layout)
 
@@ -108,6 +111,8 @@ class CPUSimulatorGUI(QMainWindow):
 
         layout.addLayout(right_layout)
 
+        self.llm_panel = LLMPanel(self.cpu)
+
         self.load_btn.clicked.connect(self.load_program)
         self.clk_btn.clicked.connect(self.clock_once)
         self.step_btn.clicked.connect(self.step_instruction)
@@ -116,6 +121,7 @@ class CPUSimulatorGUI(QMainWindow):
         self.instr_back_btn.clicked.connect(self.instr_backward)
         self.clk_back_btn.clicked.connect(self.clock_backward)
         self.load_data_btn.clicked.connect(self.load_data_memory)
+        self.ai_btn.clicked.connect(self.toggle_ai_assistant)
 
         self.timer = QTimer()
         self.timer.timeout.connect(self.clock_once)
@@ -127,6 +133,22 @@ class CPUSimulatorGUI(QMainWindow):
         self.visualizer.update_signals(self.cpu.cu.signals)
 
 
+    def _stop_running(self):
+        """Stop the run timer and reset the Run/Pause button."""
+        if self.running:
+            self.timer.stop()
+            self.running = False
+            self.run_btn.setText("Run")
+
+    def toggle_ai_assistant(self):
+        """Show or hide the AI Teaching Assistant window."""
+        if self.llm_panel.isVisible():
+            self.llm_panel.hide()
+        else:
+            self.llm_panel.show()
+            self.llm_panel.raise_()
+            self.llm_panel.activateWindow()
+
     def load_program(self):
         """Open the ASM editor popup. If user assembled+loaded, refresh views."""
         dlg = AsmEditorDialog(self.cpu)
@@ -137,6 +159,12 @@ class CPUSimulatorGUI(QMainWindow):
         self.visualizer.update_signals(self.cpu.cu.signals)
         if getattr(self.cpu, "last_program_path", None):
             self.signal_log.append(f"Program loaded: {self.cpu.last_program_path}\n")
+        if hasattr(dlg, "editor"):
+            source = dlg.editor.toPlainText()
+            if source.strip():
+                self.llm_panel.set_program_source(source)
+        if hasattr(dlg, "last_error"):
+            self.llm_panel.set_last_error(dlg.last_error)
 
     def load_data_memory(self):
         """Open file dialog to load data memory from a hex file."""
@@ -158,10 +186,10 @@ class CPUSimulatorGUI(QMainWindow):
     def clock_once(self):
         """Perform one micro-cycle (CLK++)."""
         self.value_overlay.show()
+
         if not self.cpu.cu.running:
             self.signal_log.append("HALT reached. Reset to rerun.")
-            self.timer.stop()
-            self.running = False
+            self._stop_running()
             return
 
         signals = self.cpu.clock_forward()
@@ -194,6 +222,10 @@ class CPUSimulatorGUI(QMainWindow):
         self.signal_log.append(entry)
         self.signal_log.ensureCursorVisible()
         self.update_value_overlay()
+
+        if not self.cpu.cu.running:
+            self.signal_log.append("HALT reached. Reset to rerun.")
+            self._stop_running()
 
     def step_instruction(self):
         """Perform a full 3-phase instruction."""
@@ -279,9 +311,7 @@ class CPUSimulatorGUI(QMainWindow):
     def run_program(self):
         self.value_overlay.show()
         if self.running:
-            self.timer.stop()
-            self.running = False
-            self.run_btn.setText("Run")
+            self._stop_running()
             return
         self.running = True
         self.run_btn.setText("Pause")
@@ -299,9 +329,7 @@ class CPUSimulatorGUI(QMainWindow):
                 self.signal_log.append(f"Could not reload program: {e}\n")
 
         if self.running:
-            self.timer.stop()
-            self.running = False
-            self.run_btn.setText("Run")
+            self._stop_running()
             return
 
         self.refresh_registers()
@@ -369,7 +397,6 @@ class CPUSimulatorGUI(QMainWindow):
         }
 
         self.value_overlay.set_values(vals)
-
 
 def main():
     app = QApplication(sys.argv)

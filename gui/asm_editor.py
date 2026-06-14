@@ -116,6 +116,7 @@ class AsmEditorDialog(QDialog):
         super().__init__()
         self.cpu = cpu
         self.hex_path = None
+        self.last_error = None
         self.setWindowTitle("Program Editor")
         self.resize(700, 500)
 
@@ -167,6 +168,7 @@ class AsmEditorDialog(QDialog):
             self.accept()
 
         except AssemblerError as e:
+            self.last_error = str(e)
             self.editor.highlight_error_line(e.line)
             QMessageBox.critical(self, "Assembler Error", str(e))
 
