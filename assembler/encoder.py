@@ -3,6 +3,7 @@ from typing import Dict, List, Tuple
 
 from isa import (
     BR_OPS,
+    HALT_OPS,
     JUMP_ADDR_MAX,
     MEM_OPS,
     OPCODES,
@@ -84,7 +85,7 @@ def encode_instruction(instr, labels: Dict[str, int], pc: int) -> int:
             raise AssemblerError(line, f"Jump address {addr} out of range (0..{JUMP_ADDR_MAX})")
         code |= addr
 
-    elif op == "HALT":
+    elif op in HALT_OPS:
         pass
 
     else:

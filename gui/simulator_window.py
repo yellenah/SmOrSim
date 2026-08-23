@@ -2,14 +2,17 @@ import sys
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QPushButton,
     QVBoxLayout, QHBoxLayout, QLabel, QTableWidget,
-    QTableWidgetItem, QHeaderView, QTextEdit, QFileDialog
+    QTableWidgetItem, QHeaderView, QTextEdit, QFileDialog,
+    QTabWidget,
 )
-from PyQt5.QtCore import QTimer
+from PyQt5.QtCore import QTimer, Qt
+from PyQt5.QtGui import QColor
 from gui.asm_editor import AsmEditorDialog
 from gui.signal_visualizer import SignalVisualizer
 from cpu.core import CPU
 from gui.value_overlay import ValueOverlay
 from gui.llm_panel import LLMPanel
+from gui.debugger_panel import DebuggerPanel
 from gui.schematic_config import (
     MEMORY_TABLE_ROWS,
     RUN_TIMER_MS,
@@ -20,6 +23,7 @@ from gui.schematic_config import (
     WINDOW_HEIGHT,
     WINDOW_WIDTH,
 )
+from gui.decoder_overlay import DecoderOverlay
 from gui.schematic_widget import SchematicWidget
 
 
@@ -44,6 +48,10 @@ class CPUSimulatorGUI(QMainWindow):
         self.visualizer.setGeometry(0, 0, SCHEMATIC_WIDTH, SCHEMATIC_HEIGHT)
         self.visualizer.set_line_map(dict(SIGNAL_LINE_MAP))
         self.visualizer.raise_()
+
+        self.decoder_overlay = DecoderOverlay(self.schematic)
+        self.decoder_overlay.setGeometry(0, 0, SCHEMATIC_WIDTH, SCHEMATIC_HEIGHT)
+        self.decoder_overlay.raise_()
 
         self.value_overlay = ValueOverlay(self.schematic)
         self.value_overlay.setGeometry(0, 0, SCHEMATIC_WIDTH, SCHEMATIC_HEIGHT)
@@ -95,19 +103,53 @@ class CPUSimulatorGUI(QMainWindow):
         right_layout.addWidget(QLabel("Signals / Execution Log:"))
         right_layout.addWidget(self.signal_log)
 
+        right_tabs = QTabWidget()
+        right_tabs.setStyleSheet("""
+            QTabWidget::pane {
+                border: 1px solid #ccc;
+                border-top: none;
+            }
+            QTabBar::tab {
+                padding: 6px 16px;
+                margin-right: 2px;
+                border: 1px solid #ccc;
+                border-bottom: none;
+                border-top-left-radius: 4px;
+                border-top-right-radius: 4px;
+                background: #f0f0f0;
+            }
+            QTabBar::tab:selected {
+                background: white;
+                border-bottom: 1px solid white;
+            }
+        """)
+
+        mem_tab = QWidget()
+        mem_layout = QVBoxLayout(mem_tab)
+        mem_layout.setContentsMargins(0, 4, 0, 0)
+
         self.imem_table = QTableWidget(MEMORY_TABLE_ROWS, 2)
         self.imem_table.setHorizontalHeaderLabels(["Addr (IMEM)", "Instr"])
         self.imem_table.verticalHeader().setVisible(False)
         self.imem_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        right_layout.addWidget(QLabel(f"Instruction Memory (first {MEMORY_TABLE_ROWS} words)"))
-        right_layout.addWidget(self.imem_table)
+        self.imem_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.imem_table.doubleClicked.connect(self._on_imem_double_click)
+        mem_layout.addWidget(QLabel(f"Instruction Memory (first {MEMORY_TABLE_ROWS} words)"))
+        mem_layout.addWidget(self.imem_table)
 
         self.dmem_table = QTableWidget(MEMORY_TABLE_ROWS, 2)
         self.dmem_table.setHorizontalHeaderLabels(["Addr (DMEM)", "Data"])
         self.dmem_table.verticalHeader().setVisible(False)
         self.dmem_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        right_layout.addWidget(QLabel(f"Data Memory (first {MEMORY_TABLE_ROWS} words)"))
-        right_layout.addWidget(self.dmem_table)
+        mem_layout.addWidget(QLabel(f"Data Memory (first {MEMORY_TABLE_ROWS} words)"))
+        mem_layout.addWidget(self.dmem_table)
+
+        right_tabs.addTab(mem_tab, "Memory")
+
+        self.debugger_panel = DebuggerPanel()
+        right_tabs.addTab(self.debugger_panel, "Debugger")
+
+        right_layout.addWidget(right_tabs)
 
         layout.addLayout(right_layout)
 
@@ -124,8 +166,9 @@ class CPUSimulatorGUI(QMainWindow):
         self.ai_btn.clicked.connect(self.toggle_ai_assistant)
 
         self.timer = QTimer()
-        self.timer.timeout.connect(self.clock_once)
+        self.timer.timeout.connect(self._run_tick)
         self.running = False
+        self._bp_skip_first = False
 
         self.refresh_registers()
         self.refresh_memory()
@@ -308,11 +351,53 @@ class CPUSimulatorGUI(QMainWindow):
         )
         self.signal_log.ensureCursorVisible()
 
+    def _on_imem_double_click(self, index):
+        """Toggle a PC breakpoint on the double-clicked IMEM row."""
+        row = index.row()
+        if self.debugger_panel.has_pc_breakpoint(row):
+            self.debugger_panel.remove_pc_breakpoint(row)
+        else:
+            self.debugger_panel.add_pc_breakpoint(row)
+        self._highlight_breakpoint_rows()
+
+    def _highlight_breakpoint_rows(self):
+        """Color IMEM table rows that have active PC breakpoints."""
+        bp_color = QColor(255, 80, 80, 60)
+        for row in range(self.imem_table.rowCount()):
+            color = bp_color if self.debugger_panel.has_pc_breakpoint(row) else QColor(255, 255, 255, 0)
+            for col in range(self.imem_table.columnCount()):
+                item = self.imem_table.item(row, col)
+                if item:
+                    item.setBackground(color)
+
+    def _run_tick(self):
+        """Single tick of the Run timer — executes one micro-cycle and checks breakpoints."""
+        if not self.cpu.cu.running:
+            self.signal_log.append("HALT reached. Reset to rerun.")
+            self._stop_running()
+            return
+
+        if self._bp_skip_first:
+            self._bp_skip_first = False
+        else:
+            bp = self.debugger_panel.check_breakpoint(
+                self.cpu.cu.PC, self.cpu.cu.cycle, self.cpu.registers.regs
+            )
+            if bp is not None:
+                self.signal_log.append(
+                    f"*** BREAKPOINT HIT: {bp.description()} ***\n"
+                )
+                self._stop_running()
+                return
+
+        self.clock_once()
+
     def run_program(self):
         self.value_overlay.show()
         if self.running:
             self._stop_running()
             return
+        self._bp_skip_first = True
         self.running = True
         self.run_btn.setText("Pause")
         self.timer.start(RUN_TIMER_MS)
@@ -349,6 +434,8 @@ class CPUSimulatorGUI(QMainWindow):
             text = f"Phase: {phase}"
         self.phase_label.setText(text)
         self.clk_label.setText(f"Clock: {self.cpu.cu.cycle}")
+        active_mnem = self.cpu.cu.signals.get("opcode")
+        self.decoder_overlay.set_active(active_mnem)
 
     def refresh_registers(self):
         for i, val in enumerate(self.cpu.registers.regs):
@@ -366,6 +453,8 @@ class CPUSimulatorGUI(QMainWindow):
         for i, val in enumerate(dmem):
             self.dmem_table.setItem(i, 0, QTableWidgetItem(str(i)))
             self.dmem_table.setItem(i, 1, QTableWidgetItem(f"{val:04X}"))
+
+        self._highlight_breakpoint_rows()
 
     def update_value_overlay(self):
         vals = {

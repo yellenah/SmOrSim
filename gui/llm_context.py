@@ -3,6 +3,7 @@
 from typing import Optional
 
 from cpu.core import CPU
+from isa_loader import get_isa_config
 
 
 class LLMContextGatherer:
@@ -74,4 +75,16 @@ class LLMContextGatherer:
             lines.append(f"  DMEM (non-zero): {mem_str}")
 
         lines.append("[/CPU STATE]")
+        return "\n".join(lines)
+
+    @staticmethod
+    def build_isa_summary() -> str:
+        """Generate a dynamic ISA summary from the current config (for LLM context)."""
+        cfg = get_isa_config()
+        lines = [f"[ISA: {cfg.name}]"]
+        lines.append(f"  {cfg.word_size}-bit, {cfg.num_registers} registers, {cfg.memory_size}-word memory")
+        lines.append(f"  Instructions ({len(cfg.instructions)} total):")
+        for instr in cfg.instructions:
+            lines.append(f"    {instr.mnemonic} (0x{instr.opcode:X}, {instr.fmt.value}): {instr.description}")
+        lines.append("[/ISA]")
         return "\n".join(lines)

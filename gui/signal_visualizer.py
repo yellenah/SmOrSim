@@ -8,9 +8,12 @@ class SignalVisualizer(QWidget):
         super().__init__(parent)
         self.lines = {}           # { signal_name: [((x1,y1),(x2,y2)), ...] }
         self.signals_state = {}
+        self._z_flag_value = False
         self.line_width = 3
         self.data_color = QColor("#00A0A0")      # data paths
         self.control_color = QColor("#00D000")   # control signals
+        self.z_active_color = QColor("#00D000")  # Z=1 (result is zero)
+        self.z_inactive_color = QColor("#D00000")  # Z=0 (result is non-zero)
         self.inactive_color = QColor(0, 0, 0)
 
         self.data_signals = {
@@ -34,6 +37,8 @@ class SignalVisualizer(QWidget):
         """Update which signals are active."""
         self.signals_state.clear()
 
+        self._z_flag_value = signals.get("ALU_Z", False)
+
         for key in ["reads", "write", "alu", "mem_access", "opcode"]:
             if signals.get(key):
                 self.signals_state[key] = True
@@ -49,6 +54,9 @@ class SignalVisualizer(QWidget):
         for name in signals.get("visual_active", []):
             self.signals_state[name] = True
 
+        # Always show ALU_Z line (with color based on flag value)
+        self.signals_state["ALU_Z"] = True
+
         self.update()
 
     def paintEvent(self, event):
@@ -62,8 +70,12 @@ class SignalVisualizer(QWidget):
             if name not in active_keys:
                 continue
 
-            if name in self.data_signals: color = self.data_color
-            else: color = self.control_color
+            if name == "ALU_Z":
+                color = self.z_active_color if self._z_flag_value else self.z_inactive_color
+            elif name in self.data_signals:
+                color = self.data_color
+            else:
+                color = self.control_color
 
             pen = QPen(color, self.line_width)
             painter.setPen(pen)

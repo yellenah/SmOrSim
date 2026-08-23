@@ -1,0 +1,242 @@
+##############################################################################
+# SmOrSim ISA Configuration
+#
+# This file defines the complete instruction set for the simulator.
+# You can add, remove, or modify instructions here.
+# The assembler, CPU, and GUI will adapt automatically.
+##############################################################################
+
+architecture:
+  name: "SmOrSim-16"
+  word_size: 16
+  num_registers: 8
+  memory_size: 256
+  imm6_min: -32
+  imm6_max: 31
+  jump_addr_bits: 12
+
+# Instruction formats define the bit layout of each instruction type.
+# Fields are listed MSB-first; widths must sum to word_size.
+formats:
+  R3:
+    fields: [opcode:4, rs:3, rt:3, rd:3, unused:3]
+    arity: 3
+    syntax: "OP rs, rt, rd"
+  R2:
+    fields: [opcode:4, rs:3, rt:3, imm6:6]
+    arity: 2
+    syntax: "OP rt, rs"
+  MEM:
+    fields: [opcode:4, rs:3, rt:3, imm6:6]
+    arity: 2
+    syntax: "OP rt, imm6(rs) / OP rs, imm6(rd)"
+  BR:
+    fields: [opcode:4, rs:3, rt:3, imm6:6]
+    arity: 3
+    syntax: "OP rs, rt, label"
+  J:
+    fields: [opcode:4, addr:12]
+    arity: 1
+    syntax: "OP addr/label"
+  HALT:
+    fields: [opcode:4, unused:12]
+    arity: 0
+    syntax: "OP"
+
+# Each instruction defines its mnemonic, opcode, format, and behavior.
+# 'alu_op' names a built-in ALU operation (for R3/R2 format instructions).
+# 'behavior' describes the phase-level execution model for the control unit.
+instructions:
+  - mnemonic: ADD
+    opcode: 0x0
+    format: R3
+    alu_op: add
+    behavior: alu_r3
+    description: "Add rs + rt, store in rd"
+
+  - mnemonic: SUB
+    opcode: 0x1
+    format: R3
+    alu_op: sub
+    behavior: alu_r3
+    description: "Subtract rs - rt, store in rd"
+
+  - mnemonic: AND
+    opcode: 0x2
+    format: R3
+    alu_op: and
+    behavior: alu_r3
+    description: "Bitwise AND of rs and rt, store in rd"
+
+  - mnemonic: OR
+    opcode: 0x3
+    format: R3
+    alu_op: or
+    behavior: alu_r3
+    description: "Bitwise OR of rs and rt, store in rd"
+
+  - mnemonic: XOR
+    opcode: 0x4
+    format: R3
+    alu_op: xor
+    behavior: alu_r3
+    description: "Bitwise XOR of rs and rt, store in rd"
+
+  - mnemonic: SLL
+    opcode: 0x5
+    format: R3
+    alu_op: sll
+    behavior: alu_r3
+    description: "Shift rs left by rt positions, store in rd"
+
+  - mnemonic: LD
+    opcode: 0x6
+    format: MEM
+    behavior: load
+    description: "Load word from DMEM[rs + imm6] into rt"
+
+  - mnemonic: ST
+    opcode: 0x7
+    format: MEM
+    behavior: store
+    description: "Store rs into DMEM[rd + imm6]"
+
+  - mnemonic: BEQ
+    opcode: 0x8
+    format: BR
+    behavior: branch
+    condition: eq
+    description: "Branch to PC+1+imm6 if rs == rt"
+
+  - mnemonic: BNEQ
+    opcode: 0x9
+    format: BR
+    behavior: branch
+    condition: neq
+    description: "Branch to PC+1+imm6 if rs != rt"
+
+  - mnemonic: BLT
+    opcode: 0xA
+    format: BR
+    behavior: branch
+    condition: lt
+    description: "Branch to PC+1+imm6 if rs < rt"
+
+  - mnemonic: BEGT
+    opcode: 0xB
+    format: BR
+    behavior: branch
+    condition: egt
+    description: "Branch to PC+1+imm6 if rs >= rt"
+
+  - mnemonic: J
+    opcode: 0xC
+    format: J
+    behavior: jump
+    description: "Unconditional jump to absolute address"
+
+  - mnemonic: MOV
+    opcode: 0xD
+    format: R2
+    alu_op: mov
+    behavior: alu_r2
+    description: "Copy value from rs to rt"
+
+  - mnemonic: NOT
+    opcode: 0xE
+    format: R2
+    alu_op: not
+    behavior: alu_r2
+    description: "Bitwise NOT of rs, store in rt"
+
+  - mnemonic: HALT
+    opcode: 0xF
+    format: HALT
+    behavior: halt
+    description: "Stop execution"
+
+  # - mnemonic: NOP
+  #   opcode: 0xF
+  #   format: HALT
+  #   behavior: halt
+  #   description: "No operation"
+
+# Signal patterns define which wires/signals activate in each pipeline phase.
+# Each pattern corresponds to a behavior type referenced by instructions.
+# 'exec_signals' lists signals activated during the EXEC phase.
+# 'write_signals' lists signals activated during the WRITE phase.
+# 'exec_visual' / 'write_visual' control which paths light up on the schematic.
+# Special tokens: {mnem}, {rs}, {rt}, {rd} are replaced with actual values at runtime.
+signal_patterns:
+  alu_r3:
+    exec_signals: {MX_A_RS1: true, MX_A_bus: true, MX_B_RS2: true, MX_B_bus: true, ALU_op: true, A_ld: true}
+    exec_visual: [MX_A_RS1, MX_B_RS2, ALU_PATH]
+    write_signals: {ALU_out: true, bus: true, T_ALUout: true}
+    write_visual: ["WRITE_R{rd}"]
+    action: alu_two_reg
+
+  alu_r2:
+    exec_signals: {MX_A_RS1: true, MX_A_bus: true, ALU_op: true, A_ld: true}
+    exec_visual: [MX_A_RS1, ALU_PATH]
+    write_signals: {ALU_out: true, bus: true, T_ALUout: true}
+    write_visual: ["WRITE_R{rd}"]
+    action: alu_one_reg
+
+  load:
+    exec_signals: {}
+    exec_visual: []
+    write_signals: {MX_A_RS1: true, MX_A_bus: true, MX_B_IMM: true, EXTen: true, ALU_op: true, LD: true, T_MEMout: true, DATAMEM_out: true, bus: true}
+    write_visual: [LD, MX_A_RS1, MX_B_IMM, T_MEMout]
+    action: mem_load
+
+  store:
+    exec_signals: {}
+    exec_visual: []
+    write_signals: {MX_A_RS1: true, MX_B_IMM: true, MX_A_bus: true, ALU_op: true, MXB_IMM_IN: true, wrMEM: true, ST: true, MX_B_RS2: true, MX_B_bus: true}
+    write_visual: [MX_A_RS1, MX_B_RS2]
+    action: mem_store
+
+  branch:
+    exec_signals: {}
+    exec_visual: []
+    write_signals: {MX_A_RS1: true, MX_A_bus: true, MX_B_RS2: true, MX_B_bus: true, ALU_op: true, A_ld: true}
+    write_visual: [ALU_PATH]
+    action: branch_cond
+
+  jump:
+    exec_signals: {}
+    exec_visual: []
+    write_signals: {ldPC: true, MP0_mx1: true}
+    write_visual: []
+    action: jump_abs
+
+  halt:
+    exec_signals: {halt: true}
+    exec_visual: []
+    write_signals: {}
+    write_visual: []
+    action: halt_cpu
+
+# ALU operations define what the ALU can compute.
+# Each has a name and a Python expression using 'a' and 'b' as operands.
+# You can add new ALU operations here and reference them from instructions.
+alu_operations:
+  add: "a + b"
+  sub: "a - b"
+  and: "a & b"
+  or: "a | b"
+  xor: "a ^ b"
+  sll: "a << (b & 0xF)"
+  srl: "a >> (b & 0xF)"
+  mov: "a"
+  not: "~a"
+
+# Branch conditions (used by BR-format instructions).
+# Each is a Python expression using 'a' and 'b' as register values.
+branch_conditions:
+  eq: "a == b"
+  neq: "a != b"
+  lt: "a < b"
+  egt: "a >= b"
+  gt: "a > b"
+  elt: "a <= b"

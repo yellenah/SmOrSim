@@ -1,67 +1,46 @@
-"""Single authoritative definition of the SmOrSim 16-bit ISA."""
+"""
+Single authoritative definition of the SmOrSim 16-bit ISA.
 
-from dataclasses import dataclass
-from enum import Enum
+This module now loads its configuration from isa_config.yaml via isa_loader.
+All public names remain backward-compatible — existing imports still work.
+"""
+
 from typing import Dict, List, Set
 
+from isa_loader import InstrDef, InstrFormat, get_isa_config
 
-WORD_MASK = 0xFFFF
-MEM_SIZE = 256
-NUM_REGISTERS = 8
-IMM6_MIN = -32
-IMM6_MAX = 31
-JUMP_ADDR_MAX = 0xFFF
+# Load the ISA configuration
+_cfg = get_isa_config()
 
+# Architecture constants
+WORD_MASK: int = _cfg.word_mask
+MEM_SIZE: int = _cfg.memory_size
+NUM_REGISTERS: int = _cfg.num_registers
+IMM6_MIN: int = _cfg.imm6_min
+IMM6_MAX: int = _cfg.imm6_max
+JUMP_ADDR_MAX: int = _cfg.jump_addr_max
 
-class InstrFormat(Enum):
-    R3 = "R3"
-    R2 = "R2"
-    MEM = "MEM"
-    BR = "BR"
-    J = "J"
-    HALT = "HALT"
+# Re-export InstrFormat and InstrDef for backward compatibility
+InstrFormat = InstrFormat
+InstrDef = InstrDef
 
+# Instruction list and derived lookups
+INSTRUCTIONS: List[InstrDef] = _cfg.instructions
+OPCODES: Dict[str, int] = _cfg._opcodes
+ISA: Dict[str, int] = _cfg._isa
+ISA_BY_OPCODE: Dict[int, str] = _cfg._isa_by_opcode
+INSTR_BY_MNEMONIC: Dict[str, InstrDef] = _cfg._instr_by_mnemonic
 
-@dataclass(frozen=True)
-class InstrDef:
-    mnemonic: str
-    opcode: int
-    arity: int
-    fmt: InstrFormat
-
-
-INSTRUCTIONS: List[InstrDef] = [
-    InstrDef("ADD", 0x0, 3, InstrFormat.R3),
-    InstrDef("SUB", 0x1, 3, InstrFormat.R3),
-    InstrDef("AND", 0x2, 3, InstrFormat.R3),
-    InstrDef("OR", 0x3, 3, InstrFormat.R3),
-    InstrDef("XOR", 0x4, 3, InstrFormat.R3),
-    InstrDef("SLL", 0x5, 3, InstrFormat.R3),
-    InstrDef("LD", 0x6, 2, InstrFormat.MEM),
-    InstrDef("ST", 0x7, 2, InstrFormat.MEM),
-    InstrDef("BEQ", 0x8, 3, InstrFormat.BR),
-    InstrDef("BNEQ", 0x9, 3, InstrFormat.BR),
-    InstrDef("BLT", 0xA, 3, InstrFormat.BR),
-    InstrDef("BEGT", 0xB, 3, InstrFormat.BR),
-    InstrDef("J", 0xC, 1, InstrFormat.J),
-    InstrDef("MOV", 0xD, 2, InstrFormat.R2),
-    InstrDef("NOT", 0xE, 2, InstrFormat.R2),
-    InstrDef("HALT", 0xF, 0, InstrFormat.HALT),
-]
-
-OPCODES: Dict[str, int] = {d.mnemonic: d.opcode for d in INSTRUCTIONS}
-ISA: Dict[str, int] = {d.mnemonic: d.arity for d in INSTRUCTIONS}
-ISA_BY_OPCODE: Dict[int, str] = {d.opcode: d.mnemonic for d in INSTRUCTIONS}
-INSTR_BY_MNEMONIC: Dict[str, InstrDef] = {d.mnemonic: d for d in INSTRUCTIONS}
-
-R3_OPS: Set[str] = {d.mnemonic for d in INSTRUCTIONS if d.fmt == InstrFormat.R3}
-R2_OPS: Set[str] = {d.mnemonic for d in INSTRUCTIONS if d.fmt == InstrFormat.R2}
-MEM_OPS: Set[str] = {d.mnemonic for d in INSTRUCTIONS if d.fmt == InstrFormat.MEM}
-BR_OPS: Set[str] = {d.mnemonic for d in INSTRUCTIONS if d.fmt == InstrFormat.BR}
-ALU_R_OPS: Set[str] = R3_OPS | {"MOV", "NOT"}
-WRITE_ALU_OPS: Set[str] = R3_OPS | {"MOV", "NOT"}
-BRANCH_OPS: Set[str] = BR_OPS | {"J"}
-MNEMONICS: List[str] = [d.mnemonic for d in INSTRUCTIONS]
+# Format-based instruction sets
+R3_OPS: Set[str] = _cfg._r3_ops
+R2_OPS: Set[str] = _cfg._r2_ops
+MEM_OPS: Set[str] = _cfg._mem_ops
+BR_OPS: Set[str] = _cfg._br_ops
+ALU_R_OPS: Set[str] = _cfg._alu_r_ops
+WRITE_ALU_OPS: Set[str] = _cfg._write_alu_ops
+BRANCH_OPS: Set[str] = _cfg._branch_ops
+HALT_OPS: Set[str] = _cfg._halt_ops
+MNEMONICS: List[str] = _cfg._mnemonics
 
 
 def sign_extend_6(value: int) -> int:

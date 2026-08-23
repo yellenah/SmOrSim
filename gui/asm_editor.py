@@ -117,6 +117,7 @@ class AsmEditorDialog(QDialog):
         self.cpu = cpu
         self.hex_path = None
         self.last_error = None
+        self._current_file_path = None
         self.setWindowTitle("Program Editor")
         self.resize(700, 500)
 
@@ -126,12 +127,18 @@ class AsmEditorDialog(QDialog):
 
         btn_layout = QHBoxLayout()
         self.load_btn = QPushButton("Load Program (.asm)")
+        self.save_btn = QPushButton("Save")
+        self.save_as_btn = QPushButton("Save As...")
         self.assemble_btn = QPushButton("Assemble && Load")
         btn_layout.addWidget(self.load_btn)
+        btn_layout.addWidget(self.save_btn)
+        btn_layout.addWidget(self.save_as_btn)
         btn_layout.addWidget(self.assemble_btn)
         layout.addLayout(btn_layout)
 
         self.load_btn.clicked.connect(self.load_program)
+        self.save_btn.clicked.connect(self.save_file)
+        self.save_as_btn.clicked.connect(self.save_file_as)
         self.assemble_btn.clicked.connect(self.assemble_program)
 
     def load_program(self):
@@ -140,6 +147,40 @@ class AsmEditorDialog(QDialog):
             return
         with open(path, "r") as f:
             self.editor.setPlainText(f.read())
+        self._current_file_path = path
+        self._update_title()
+
+    def save_file(self):
+        """Save to current file path, or prompt Save As if none set."""
+        if self._current_file_path:
+            self._write_file(self._current_file_path)
+        else:
+            self.save_file_as()
+
+    def save_file_as(self):
+        """Prompt user for a path and save the editor contents."""
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save ASM Program", "", "ASM files (*.asm);;All files (*)"
+        )
+        if not path:
+            return
+        self._write_file(path)
+        self._current_file_path = path
+        self._update_title()
+
+    def _write_file(self, path):
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(self.editor.toPlainText())
+        except OSError as e:
+            QMessageBox.critical(self, "Save Error", f"Could not save file:\n{e}")
+
+    def _update_title(self):
+        if self._current_file_path:
+            name = os.path.basename(self._current_file_path)
+            self.setWindowTitle(f"Program Editor — {name}")
+        else:
+            self.setWindowTitle("Program Editor")
 
     def assemble_program(self):
         asm_text = self.editor.toPlainText()
